@@ -328,19 +328,24 @@ class DashRobot(Robot):
         
         await self.command("pose", data)
 
+    @staticmethod
+    def _drive_payload(linear, angular):
+        # Command 0x02 carries two signed 11-bit values: byte 0 is the
+        # linear low bits, byte 1 the angular low bits, byte 2 the high
+        # bits (0-2 linear, 3-5 angular).
+        linear = max(-1024, min(1023, int(linear))) & 0x7ff
+        angular = max(-1024, min(1023, int(angular))) & 0x7ff
+        return bytearray([
+            linear & 0xff,
+            angular & 0xff,
+            (linear >> 8) | ((angular >> 8) << 3),
+        ])
+
     async def drive(self, speed):
         """
         Start moving Dash forward or backward.
         """
-        speed = max(-2048, speed)
-        speed = min(2048, speed)
-        if speed < 0:
-            speed = 0x8000 + abs(speed)  # Adjust for negative speeds if necessary
-        await self.command("drive", bytearray([
-            speed & 0xff,
-            (speed >> 8) & 0xff,
-            0x00  # Placeholder for potential additional parameters
-        ]))
+        await self.command("drive", self._drive_payload(speed, 0))
 
     async def spin(self, speed):
         """
@@ -350,17 +355,9 @@ class DashRobot(Robot):
         command is issued.
 
         :param speed: Speed at which to spin, 200 is a reasonable value.
-        Positive values spin clockwise and negative counter-clockwise.
+        Positive values spin counter-clockwise and negative clockwise.
         """
-        speed = max(-2048, speed)
-        speed = min(2048, speed)
-        if speed < 0:
-            speed = 0x8000 + abs(speed)  # Adjust for negative speeds if necessary
-        await self.command("drive", bytearray([
-            0x00,  # Placeholder for potential additional parameters
-            speed & 0xff,
-            (speed >> 8) & 0xff
-        ]))
+        await self.command("drive", self._drive_payload(0, speed))
 
 
         
@@ -374,8 +371,8 @@ class DashRobot(Robot):
             print("Cannot turn more than one rotation per move")
             return
         
-        # Assuming positive degrees for clockwise, negative for counter-clockwise
-        speed = 200 if degrees > 0 else -200
+        # Positive degrees are clockwise; positive spin speed is counter-clockwise
+        speed = -200 if degrees > 0 else 200
         # Calculate duration based on speed and degrees to turn
         duration = abs(degrees / speed_dps)
         await self.spin(speed)
