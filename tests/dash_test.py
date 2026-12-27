@@ -11,11 +11,11 @@ async def test_dash_movements(dash_robot):
     await asyncio.sleep(2)  # Wait for movement to complete
 
     print("Spinning right...")
-    await dash_robot.spin(100)  # Gentle spin right
+    await dash_robot.spin(100)  # Gentle spin left
     await asyncio.sleep(2)
 
     print("Spinning left...")
-    await dash_robot.spin(-100)  # Gentle spin left
+    await dash_robot.spin(-100)  # Gentle spin right
     await asyncio.sleep(2)
 
     print("Moving backward slightly...")
