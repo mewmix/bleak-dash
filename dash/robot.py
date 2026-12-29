@@ -554,32 +554,36 @@ def _select_robot(scanned, name=None, address=None):
     candidates = []
     for device, adv in scanned.values():
         # device.name can be a cached or locally set alias; the
-        # advertised local name is what the robot calls itself.
-        names = {device.name, getattr(adv, "local_name", None)}
+        # advertised local name is what the robot calls itself, so it
+        # decides the kind when the two disagree. The cached name is
+        # only a fallback when nothing is advertised. An explicit
+        # name= may still match either, since that is the name the
+        # caller saw.
+        advertised = getattr(adv, "local_name", None)
+        effective = advertised or device.name
+        kind = KNOWN_NAMES.get(effective)
         uuids = [u.lower() for u in (adv.service_uuids or [])]
-        if str(ROBOT_SERVICE_UUID).lower() not in uuids \
-                and not names & KNOWN_NAMES.keys():
+        if str(ROBOT_SERVICE_UUID).lower() not in uuids and kind is None:
             continue
-        if name is not None and name not in names:
+        if name is not None and name not in (device.name, advertised):
             continue
         if address is not None and device.address.lower() != address.lower():
             continue
-        candidates.append((device, adv, names))
+        candidates.append((device, adv, kind))
     if not candidates:
         return None
     # Known names first (as before), then strongest signal, which is
     # usually the nearest robot. RSSI 127 means "not available".
     def rank(pair):
-        device, adv, names = pair
+        device, adv, kind = pair
         rssi = adv.rssi if adv.rssi not in (None, 127) else -999
-        return (bool(names & KNOWN_NAMES.keys()), rssi, device.address)
+        return (kind is not None, rssi, device.address)
     candidates.sort(key=rank, reverse=True)
     if len(candidates) > 1:
         logging.info("Several robots found: %s; connecting to the strongest. "
                      "Pass name= or address= to choose.",
                      ", ".join(f"{d.name} ({d.address})" for d, _, _ in candidates))
-    device, _, names = candidates[0]
-    kind = next((KNOWN_NAMES[n] for n in names if n in KNOWN_NAMES), None)
+    device, _, kind = candidates[0]
     return device, kind
 
 

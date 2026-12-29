@@ -39,3 +39,27 @@ def test_local_name_matches_when_device_name_is_an_alias():
                       SimpleNamespace(service_uuids=[UUID], rssi=-60,
                                       local_name="Kitty"))}
     assert _select_robot(rows, name="Kitty")[0].address == "AA:06"
+
+
+def conflicting(cached, advertised, uuids=(UUID,)):
+    return {"AA:07": (SimpleNamespace(name=cached, address="AA:07"),
+                      SimpleNamespace(service_uuids=list(uuids), rssi=-60,
+                                      local_name=advertised))}
+
+
+def test_advertised_name_wins_over_cached_name():
+    # A stale cached name must not reclassify the robot: picking the
+    # cached "Dot" here would drop the Dash-specific methods.
+    assert _select_robot(conflicting("Dot", "Dash"))[1] == "dash"
+    assert _select_robot(conflicting("Dash", "Dot"))[1] == "dot"
+
+
+def test_renamed_advertised_name_beats_cached_known_name():
+    assert _select_robot(conflicting("Dash", "Kitty"))[1] is None
+    # Without the service UUID, a cached known name alone does not
+    # make a device that advertises another name a robot.
+    assert _select_robot(conflicting("Dash", "Kitty", uuids=())) is None
+
+
+def test_cached_name_used_when_nothing_advertised():
+    assert _select_robot(conflicting("Dash", None, uuids=()))[1] == "dash"
