@@ -5,7 +5,7 @@ import binascii
 import logging
 import math
 import time
-from dash.constants import COMMANDS, NOISES, COMMAND1_CHAR_UUID
+from dash.constants import COMMANDS, NOISES, COMMAND1_CHAR_UUID, ROBOT_SERVICE_UUID
 from dash.sensors import RobotSensors
 import struct
 from colour import Color
@@ -540,33 +540,85 @@ class DashRobot(Robot):
     
 
 
-async def discover_and_connect(retry_attempts=3, retry_delay=5):
-    attempt = 0
-    while attempt < retry_attempts:
-        attempt += 1
+KNOWN_NAMES = {"Dash": "dash", "Dashet": "dash", "Dot": "dot", "Cue": "cue"}
+
+
+def _select_robot(scanned, name=None, address=None):
+    """Pick one robot from BleakScanner.discover(return_adv=True) results.
+
+    A device counts as a Wonder robot if it advertises the robot service
+    UUID, so a renamed robot is still found, or if it has a known name.
+    name/address narrow the choice when several robots are around.
+    Returns (device, kind) or None; kind is None for a renamed robot.
+    """
+    candidates = []
+    for device, adv in scanned.values():
+        # device.name can be a cached or locally set alias; the
+        # advertised local name is what the robot calls itself.
+        names = {device.name, getattr(adv, "local_name", None)}
+        uuids = [u.lower() for u in (adv.service_uuids or [])]
+        if str(ROBOT_SERVICE_UUID).lower() not in uuids \
+                and not names & KNOWN_NAMES.keys():
+            continue
+        if name is not None and name not in names:
+            continue
+        if address is not None and device.address.lower() != address.lower():
+            continue
+        candidates.append((device, adv, names))
+    if not candidates:
+        return None
+    # Known names first (as before), then strongest signal, which is
+    # usually the nearest robot. RSSI 127 means "not available".
+    def rank(pair):
+        device, adv, names = pair
+        rssi = adv.rssi if adv.rssi not in (None, 127) else -999
+        return (bool(names & KNOWN_NAMES.keys()), rssi, device.address)
+    candidates.sort(key=rank, reverse=True)
+    if len(candidates) > 1:
+        logging.info("Several robots found: %s; connecting to the strongest. "
+                     "Pass name= or address= to choose.",
+                     ", ".join(f"{d.name} ({d.address})" for d, _, _ in candidates))
+    device, _, names = candidates[0]
+    kind = next((KNOWN_NAMES[n] for n in names if n in KNOWN_NAMES), None)
+    return device, kind
+
+
+async def discover_and_connect(retry_attempts=3, retry_delay=5,
+                               name=None, address=None, kind=None):
+    """Find a Dash, Dot or Cue and connect to it.
+
+    Dash and Dot are matched by the Wonder service UUID they advertise,
+    so a renamed one is found too; Cue is matched by name. With several
+    robots nearby, pass name= or address= to pick one (on macOS the
+    address is a CoreBluetooth UUID, not a MAC). Otherwise a known name
+    wins, then the strongest signal. kind ("dash", "dot" or "cue") says
+    what a renamed robot is; a renamed robot defaults to Dash.
+    """
+    if kind is not None:
+        kind = kind.lower()
+        if kind not in ("dash", "dot", "cue"):
+            raise ValueError(f"kind must be 'dash', 'dot' or 'cue', not {kind!r}")
+    for attempt in range(1, retry_attempts + 1):
         logging.info(f"Discovery attempt {attempt} of {retry_attempts}")
         try:
-            devices = await BleakScanner.discover()
-            for device in devices:
-                if device.name in {"Dash", "Dashet"}:
-                    logging.info(f"Found Dash at: {device.address}")
-                    dash_robot = DashRobot(device.address)
-                    await dash_robot.connect()
-                    return dash_robot
-                elif device.name == "Dot":
-                    logging.info(f"Found Dot at: {device.address}")
-                    dot_robot = Robot(device.address)
-                    await dot_robot.connect()
-                    return dot_robot
-                elif device.name == "Cue":
-                    logging.info(f"Found Cue at: {device.address}")
-                    cue_robot = Robot(device.address)
-                    await cue_robot.connect()
-                    return cue_robot
-                
+            scanned = await BleakScanner.discover(return_adv=True)
+            selected = _select_robot(scanned, name=name, address=address)
+            if selected is not None:
+                device, found_kind = selected
+                if kind is None and found_kind is None:
+                    logging.warning("Renamed robot %s: assuming Dash; "
+                                    "pass kind= if it is a Dot or Cue.",
+                                    device.name)
+                robot_kind = kind or found_kind or "dash"
+                logging.info(f"Found {device.name} ({robot_kind}) at: {device.address}")
+                robot = DashRobot(device.address) if robot_kind == "dash" \
+                    else Robot(device.address)
+                await robot.connect()
+                return robot
             logging.warning("Compatible device not found. Retrying...")
         except Exception as e:
             logging.error(f"An error occurred during device discovery: {e}")
-        await asyncio.sleep(retry_delay)
+        if attempt < retry_attempts:
+            await asyncio.sleep(retry_delay)
     logging.error("Failed to discover device after multiple attempts.")
     return None
